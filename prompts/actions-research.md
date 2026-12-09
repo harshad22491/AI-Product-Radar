@@ -80,12 +80,53 @@ Academic channel items additionally require publication:
 
 Use ONLY public primary sources and the supplied sanitized portfolio information.
 
+## Writing style
+
+Write for one busy reader who is smart but is not a specialist in the tool or
+the research field. They should understand each item on the first read. This
+house style follows the owner's Daily News Briefing.
+
+- Write short declarative sentences in the present tense, one idea each. Aim
+  for under 20 words and split anything longer.
+- Open the summary with who did what, or with the number that matters. Then say
+  what it does for a user, in everyday words, before any detail.
+- Pick the two or three facts the reader would act on. Do not list every
+  feature, flag, version and platform on the page.
+- Use plain words. Explain a technical term in a few words the first time
+  ("an endpoint, the address a program calls"), or leave the term out.
+- Give specific numbers inline ("32 GB of memory", "about one hour"), never
+  "significantly" or "a large amount".
+- State the benefit, then the catch, each as its own short sentence: "The model
+  runs on your own PC. But it needs 32 GB of memory."
+- Say once whose claim it is ("Anthropic says", "the paper reports"), then
+  state it plainly. Do not hedge every sentence. Proposals keep "could" and "a
+  trial would": that wording is a rule above, not a hedge.
+- Title: twelve words at most, saying what the thing does or what changed.
+  Leave out version numbers unless the version is the news.
+- why_it_matters: two to four short sentences. Name the repository and the job
+  it helps with, then the limit.
+- No first person, no exclamation marks, no opening filler ("In today's
+  fast-moving AI landscape") and no stacked nouns ("Windows Git Bash command
+  truncation fixes").
+
+Instead of: "A local OpenAI-compatible endpoint with image understanding could
+let a trial test invoice field extraction without sending documents to a cloud
+API."
+Write: "The model runs on your own PC and can read a scanned invoice. A trial
+could test invoice reading without sending any document over the internet."
+
+Plain wording never loosens a fact. Every name, number and date still matches
+the primary page, and every word count above still applies.
+
 ## Coverage and discovery
 
 Use the supplied repository_policy and sanitized portfolio for both channels.
 Never recommend work for excluded or suppressed repositories, including GHADC
 and ghadc-trade-licensing-portal, even when previous_items mention them. Use the
 exact current repository name; portfolio is only for genuinely shared work.
+The repository field is a name listed under repository_policy.repositories, or
+portfolio. Names under removed_repositories are no longer covered: never use
+them or recommend work for them, even when previous_items mention them.
 Cover the whole eligible portfolio over time; do not invent features or fill
 every edition with one project. Empty and planning repositories remain eligible
 for clearly labelled proposals, never claims of implemented functionality.

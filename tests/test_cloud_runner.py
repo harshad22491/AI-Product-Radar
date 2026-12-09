@@ -44,7 +44,8 @@ class CloudRunnerTests(unittest.TestCase):
                                 'https://www.kdnuggets.com/', 'https://www.freecodecamp.org/news/'):
                         self.assertIn(url, prompt)
                     self.assertIn('bank-statement-consolidation', prompt)
-                    self.assertIn('tally-voucher-agent', prompt)
+                    self.assertIn('TCPL-Data-Entry', prompt)
+                    self.assertIn('"removed_repositories"', prompt)
                     value, model = self.model(role, prompt)
                     if role == 'research' and channel == 'academic':
                         for item in value['items']:

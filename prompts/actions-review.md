@@ -28,7 +28,11 @@ based on plausible metadata. The research output instructions below describe
 the candidate's contract, not your output format. Your output is always the
 verdict object.
 
-Reject excluded/suppressed repository recommendations and invented existing
+The "Writing style" section guides the researcher; do not reject an item for
+style alone. Do reject an item whose plain wording changes or overstates a fact.
+
+Reject excluded/suppressed repository recommendations, items whose repository
+is listed under removed_repositories, and invented existing
 features. A sentence that proposes where a trial could sit is a proposal; a
 sentence that says a repository already has, does or contains something is a
 claim, and must be stated in the supplied brief. Verify claims found through

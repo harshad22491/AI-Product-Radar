@@ -65,6 +65,11 @@ Both editions now use the 16 owned repositories listed in
 [repository policy](config/repositories.json). GHADC and
 ghadc-trade-licensing-portal are explicitly excluded from new recommendations.
 
+On 9 December 2026 the owner removed six repositories from coverage, leaving 10.
+The repository policy lists them under `removed_repositories`. The research
+prompt also gained a "Writing style" section modelled on the Daily News Briefing
+house style: short sentences, plain words, specific numbers.
+
 Both researchers check Hugging Face Daily Papers, the Hugging Face Hub,
 KDnuggets and freeCodeCamp News alongside the existing source catalog.
 Discovery leads are verified against primary sources; the research edition
