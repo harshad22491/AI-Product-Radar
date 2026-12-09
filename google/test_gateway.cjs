@@ -78,14 +78,17 @@ class FakeFile {
     this.name = name;
     this.content = content;
     this.trashed = false;
+    this.updatedMs = FakeDate.now();
+    this.reads = 0;
   }
   getId() { return this.id; }
   getName() { return this.name; }
+  getLastUpdated() { return new Date(this.updatedMs); }
   getBlob() {
     const self = this;
-    return { getDataAsString() { return self.content; } };
+    return { getDataAsString() { self.reads += 1; return self.content; } };
   }
-  setContent(c) { this.content = c; return this; }
+  setContent(c) { this.content = c; this.updatedMs = FakeDate.now(); return this; }
   setTrashed(t) { this.trashed = t; return this; }
 }
 
@@ -1465,6 +1468,127 @@ test('Actions mirror exposes canonical state and exact approved file bytes', () 
   assert.ok(state.preferences);
   assert.ok(state.files.some(entry => entry.raw === raw));
   assert.ok(state.files.some(entry => JSON.parse(entry.raw).kind === 'validation'));
+});
+
+test('a month-only source is validated, kept on the first of the month and shown without a day', () => {
+  const nowMs = Date.parse('2026-09-15T12:00:00Z');
+  const bundle = validBundle(7);
+  bundle.items[1].published_at = '2026-08-01';
+  bundle.items[1].published_precision = 'month';
+  assert.deepStrictEqual(norm(g.validateBundle(bundle, { nowMs }).errors), []);
+  assert.ok(g.buildDigestHtml(bundle).includes('August 2026'));
+  assert.ok(!g.buildDigestHtml(bundle).includes('2026-08-01'));
+  assert.ok(g.buildDigestText(bundle).includes('tool · August 2026 · evidence'));
+  assert.ok(g.buildDigestText(bundle).includes('2026-09-10'), 'day-precision items keep their full date');
+
+  bundle.items[1].published_at = '2026-08-17';
+  assert.ok(g.validateBundle(bundle, { nowMs }).errors.some((e) => e.includes('first of the month')));
+  bundle.items[1].published_at = '2026-08-01';
+  bundle.items[1].published_precision = 'year';
+  assert.ok(g.validateBundle(bundle, { nowMs }).errors.some((e) => e.includes('published_precision must be day or month')));
+});
+
+function acceptedFiles(s) { return driveFolders(s).accepted.files; }
+function totalReads(files) { return files.reduce((sum, file) => sum + file.reads, 0); }
+
+test('an unchanged tick refreshes only the mirror timestamp and opens no accepted file', () => {
+  const s = setupOrchestrationFixture();
+  const bundle = digestBundleFixture(s);
+  putInboxFile(s, 'product.json', bundle);
+  putInboxFile(s, 'approval.json', attestationFor(s, bundle, JSON.stringify(bundle)));
+  const snapshots = driveFolders(s).snapshots;
+  const mirror = snapshots.createFile('actions-state.json', '{}');
+
+  setFakeNow('2026-09-15T05:00:00Z');
+  s.dispatchRadar();
+  const first = JSON.parse(mirror.content);
+  const snapshotFile = snapshots.getFilesByName('snapshot.json').next();
+  const snapshotBefore = snapshotFile.content;
+  const revisionBefore = s.getStateRevision();
+  const readsBefore = totalReads(acceptedFiles(s));
+  assert.strictEqual(first.checked_at, '2026-09-15T05:00:00.000Z');
+  assert.deepStrictEqual(norm(first.capabilities), ['published_precision', 'compact_state']);
+
+  setFakeNow('2026-09-15T05:05:00Z');
+  s.dispatchRadar();
+  const second = JSON.parse(mirror.content);
+  assert.strictEqual(second.checked_at, '2026-09-15T05:05:00.000Z', 'the runner needs a fresh timestamp every tick');
+  assert.strictEqual(snapshotFile.content, snapshotBefore, 'snapshot.json is not rewritten when nothing changed');
+  assert.strictEqual(s.getStateRevision(), revisionBefore, 'an idle tick is not a state change');
+  // Today's two files are opened once to choose a candidate; the export opens nothing.
+  assert.strictEqual(totalReads(acceptedFiles(s)) - readsBefore, 2);
+  assert.deepStrictEqual(norm(second.files), norm(first.files));
+});
+
+test('old accepted files are not opened again, and a newly accepted file triggers a full export', () => {
+  const s = setupOrchestrationFixture();
+  const old = digestBundleFixture(s, { run_id: 'fable-2026-09-08', edition_date: '2026-09-08', generated_at: '2026-09-08T04:00:00Z' });
+  old.items.forEach((item) => { item.published_at = '2026-09-01'; });
+  putInboxFile(s, 'old.json', old);
+  const mirror = driveFolders(s).snapshots.createFile('actions-state.json', '{}');
+  setFakeNow('2026-09-08T05:00:00Z');
+  s.dispatchRadar();
+  const oldFile = acceptedFiles(s).find((file) => file.name === 'old.json');
+  assert.ok(oldFile, 'the earlier edition was accepted');
+
+  setFakeNow('2026-09-15T05:00:00Z');
+  s.dispatchRadar(); // new India day: one full export
+  const readsAfterRollover = oldFile.reads;
+  setFakeNow('2026-09-15T05:05:00Z');
+  s.dispatchRadar();
+  assert.strictEqual(oldFile.reads, readsAfterRollover, 'a week-old file is neither a candidate nor re-exported');
+
+  const bundle = digestBundleFixture(s);
+  putInboxFile(s, 'product.json', bundle);
+  putInboxFile(s, 'approval.json', attestationFor(s, bundle, JSON.stringify(bundle)));
+  setFakeNow('2026-09-15T05:10:00Z');
+  s.dispatchRadar();
+  const state = JSON.parse(mirror.content);
+  assert.ok(state.files.some((entry) => entry.raw === JSON.stringify(bundle)), 'today\'s candidate reaches the runner');
+  assert.deepStrictEqual(norm(state.snapshot.digests.map((d) => d.run_id)), ['fable-2026-09-15'], 'the mirror carries only today\'s digests');
+  const snapshot = JSON.parse(driveFolders(s).snapshots.getFilesByName('snapshot.json').next().content);
+  assert.ok(snapshot.digests.some((d) => d.run_id === 'fable-2026-09-08'), 'snapshot.json keeps recent editions for the vault');
+});
+
+test('the mirror gives the runner compact items; snapshot.json keeps the full text', () => {
+  const s = setupOrchestrationFixture();
+  const bundle = digestBundleFixture(s);
+  putInboxFile(s, 'product.json', bundle);
+  putInboxFile(s, 'approval.json', attestationFor(s, bundle, JSON.stringify(bundle)));
+  const snapshots = driveFolders(s).snapshots;
+  const mirror = snapshots.createFile('actions-state.json', '{}');
+  setFakeNow('2026-09-15T12:00:00Z');
+  s.dispatchRadar();
+  assert.strictEqual(s.GmailApp._sent.length, 1);
+  const item = JSON.parse(mirror.content).snapshot.items.find((entry) => entry.item_id === bundle.items[0].item_id);
+  assert.deepStrictEqual(Object.keys(item).sort(), ['first_delivered_edition_date', 'item_id', 'published_at',
+    'repository', 'run_id', 'source_type', 'source_url', 'title']);
+  assert.strictEqual(item.first_delivered_edition_date, '2026-09-15');
+  assert.strictEqual(item.run_id, bundle.run_id);
+  const full = JSON.parse(snapshots.getFilesByName('snapshot.json').next().content);
+  assert.strictEqual(full.items.find((entry) => entry.item_id === item.item_id).summary, 'summary');
+});
+
+test('a recorded rating changes state once; replaying the same journal does not', () => {
+  const s = setupOrchestrationFixture();
+  const bundle = digestBundleFixture(s);
+  putInboxFile(s, 'product.json', bundle);
+  putInboxFile(s, 'approval.json', attestationFor(s, bundle, JSON.stringify(bundle)));
+  setFakeNow('2026-09-15T12:00:00Z');
+  s.dispatchRadar();
+  putFeedbackFile(s, 'rating.json', { schema_version: 1, kind: 'ratings', events: [{
+    event_id: '11111111-1111-4111-8111-111111111111', item_id: bundle.items[0].item_id, score: 4,
+    reason: 'useful', origin: 'obsidian', base_revision: 0, created_at: '2026-09-15T12:01:00Z' }] });
+  const before = s.getStateRevision();
+  setFakeNow('2026-09-15T12:05:00Z');
+  s.dispatchRadar();
+  const afterRating = s.getStateRevision();
+  assert.ok(afterRating > before, 'a new rating is a state change');
+  const snapshot = JSON.parse(driveFolders(s).snapshots.getFilesByName('snapshot.json').next().content);
+  assert.strictEqual(snapshot.ratings[bundle.items[0].item_id].score, 4);
+  setFakeNow('2026-09-15T12:10:00Z');
+  s.dispatchRadar();
+  assert.strictEqual(s.getStateRevision(), afterRating);
 });
 
 // --- summary -------------------------------------------------------------------

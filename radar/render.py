@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from html import escape
 
-from .domain import canonical_url, validate_bundle
+from .domain import canonical_url, display_published, validate_bundle
 
 
 _RATING_LEGEND = (
@@ -117,7 +117,7 @@ def render_html(bundle: dict, rating_url: str = "") -> str:
             f'<div class="item-kicker">{escape(item["item_id"])} | {escape(item["source_type"].title())}'
             f'{" | " + product_marker if item["user_facing_ai"] else ""}</div>'
             f'<h2>{escape(item["title"])}</h2>'
-            f'<p class="meta"><strong>Source date:</strong> {escape(item["published_at"])} | '
+            f'<p class="meta"><strong>Source date:</strong> {escape(display_published(item))} | '
             f'<a href="{escape(item["source_url"], quote=True)}">Open source</a></p>'
             f"{publication_html}"
             f"{extra_dates}"
@@ -170,7 +170,7 @@ def render_text(bundle: dict) -> str:
             [
                 f"{number}. {item['title']} [{item['item_id']}]",
                 f"Source: {item['source_url']}",
-                f"Source date: {item['published_at']} ({item['source_type']})",
+                f"Source date: {display_published(item)} ({item['source_type']})",
                 ("Product marker: Proposed paper-backed product" if data.get("newsletter", "product") == "academic" else "Product marker: User-facing AI product") if item["user_facing_ai"] else "Product marker: Supporting research or tool",
                 f"Rate this item: RATE {item['item_id']} SCORE REV=0 your reason",
             ]

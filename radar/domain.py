@@ -38,8 +38,12 @@ _ITEM_KEYS = {
     "user_facing_ai",
     "application_example",
     "publication",
+    "published_precision",
 }
-_REQUIRED_ITEM_KEYS = _ITEM_KEYS - {"source_dates", "repository_evidence", "user_facing_ai", "application_example", "publication"}
+_REQUIRED_ITEM_KEYS = _ITEM_KEYS - {"source_dates", "repository_evidence", "user_facing_ai", "application_example", "publication", "published_precision"}
+_PRECISIONS = {"day", "month"}
+_MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August",
+                "September", "October", "November", "December")
 _PRODUCERS = {"fable", "astra", "opus", "sol"}
 _SOURCE_TYPES = {"academic", "product", "tool", "technique"}
 _NEWSLETTERS = {"product", "academic"}
@@ -192,6 +196,14 @@ def stable_item_id(url: str) -> str:
     return f"RAD-{digest}"
 
 
+def display_published(item: dict) -> str:
+    """The source date as readers should see it: a month-only source shows no day."""
+    published = str(item.get("published_at", ""))
+    if item.get("published_precision") == "month" and _DATE_RE.fullmatch(published):
+        return f"{_MONTH_NAMES[int(published[5:7]) - 1]} {published[:4]}"
+    return published
+
+
 def _validate_source_dates(value: object, path: str, edition_date: date) -> object:
     if isinstance(value, dict):
         result: dict[str, str] = {}
@@ -334,6 +346,14 @@ def validate_bundle(bundle: dict) -> dict:
             "topics": normalized_topics,
             "user_facing_ai": raw_item.get("user_facing_ai", False),
         }
+        if "published_precision" in raw_item:
+            precision = _text(raw_item["published_precision"], f"{path}.published_precision")
+            if precision not in _PRECISIONS:
+                _fail(f"{path}.published_precision", "must be day or month")
+            # The day of a month-only source is a placeholder, never a claim.
+            if precision == "month" and published.day != 1:
+                _fail(f"{path}.published_at", "must be the first of the month when published_precision is month")
+            normalized_item["published_precision"] = precision
         if "publication" in raw_item:
             publication = raw_item["publication"]
             if not isinstance(publication, dict):

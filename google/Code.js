@@ -62,7 +62,18 @@ var BUNDLE_KEYS = ['schema_version', 'run_id', 'edition_date', 'generated_at', '
   'model_id', 'kind', 'items', 'newsletter'];
 var ITEM_KEYS = ['item_id', 'title', 'source_url', 'published_at', 'source_type', 'summary',
   'why_it_matters', 'evidence_label', 'repository', 'guidance', 'topics', 'source_dates',
-  'repository_evidence', 'user_facing_ai', 'application_example', 'publication'];
+  'repository_evidence', 'user_facing_ai', 'application_example', 'publication', 'published_precision'];
+var PUBLISHED_PRECISIONS = ['day', 'month'];
+var MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+  'September', 'October', 'November', 'December'];
+// Advertised in actions-state.json so the hosted runner only uses a bundle
+// feature once this deployed version accepts it.
+var GATEWAY_CAPABILITIES = ['published_precision', 'compact_state'];
+// Only files changed this recently can hold a candidate for today's edition.
+var RECENT_ACCEPTED_DAYS = 3;
+// snapshot.json carries full digests for this many days; older editions stay
+// in accepted/ and in the vault notes already written from earlier snapshots.
+var SNAPSHOT_DIGEST_DAYS = 60;
 var ATTESTATION_KEYS = ['schema_version', 'run_id', 'candidate_run_id', 'candidate_sha256',
   'validator', 'model_id', 'verdict', 'checked_at', 'kind'];
 
@@ -78,7 +89,8 @@ var PROP = {
   OWNER_EMAIL: 'OWNER_EMAIL',
   LAST_DELIVERED_EDITION_DATE: 'LAST_DELIVERED_EDITION_DATE',
   LAST_MISSING_LOGGED_DATE: 'LAST_MISSING_LOGGED_DATE',
-  STATE_REVISION: 'STATE_REVISION'
+  STATE_REVISION: 'STATE_REVISION',
+  LAST_EXPORT_FINGERPRINT: 'LAST_EXPORT_FINGERPRINT'
 };
 
 var DRIVE_SUBFOLDERS = [
@@ -360,6 +372,15 @@ function validateItem(item, editionDate) {
   } else if (SOURCE_TYPES.indexOf(item.source_type) !== -1) {
     var cap = ageCapOk(item.source_type, item.published_at, editionDate);
     if (!cap.ok) errors.push('published_at fails age cap (' + cap.reason + ')');
+  }
+  if (item.published_precision !== undefined) {
+    if (PUBLISHED_PRECISIONS.indexOf(item.published_precision) === -1) {
+      errors.push('published_precision must be day or month');
+    } else if (item.published_precision === 'month' && isValidDateString(item.published_at)
+        && item.published_at.slice(8) !== '01') {
+      // The day of a month-only source is a placeholder, never a claim.
+      errors.push('published_at must be the first of the month when published_precision is month');
+    }
   }
 
   if (SOURCE_TYPES.indexOf(item.source_type) === -1) {
@@ -809,6 +830,13 @@ function buildDigestSubject(editionDate, isTest, deliveryKey, newsletter) {
   return prefix + newsletterName(newsletter) + ' — ' + editionDate + suffix;
 }
 
+/** The source date as the reader should see it: a month-only source shows no day. */
+function displayPublished(item) {
+  var match = DATE_RE.exec(String(item.published_at || ''));
+  if (item.published_precision === 'month' && match) return MONTH_NAMES[Number(match[2]) - 1] + ' ' + match[1];
+  return item.published_at;
+}
+
 function buildDigestHtml(bundle) {
   var parts = [];
   parts.push('<div style="font-family:sans-serif;font-size:14px;color:#111;">');
@@ -820,7 +848,7 @@ function buildDigestHtml(bundle) {
     parts.push('<h2 style="font-size:16px;margin:0 0 4px;">'
       + '<a href="' + escapeHtml(item.source_url) + '">' + escapeHtml(item.title) + '</a></h2>');
     parts.push('<p style="margin:2px 0;color:#555;">' + escapeHtml(item.item_id) + ' · '
-      + escapeHtml(item.source_type) + ' · ' + escapeHtml(item.published_at) + ' · '
+      + escapeHtml(item.source_type) + ' · ' + escapeHtml(displayPublished(item)) + ' · '
       + escapeHtml(item.evidence_label) + '</p>');
     if (item.publication) parts.push('<p><strong>Published in:</strong> ' + escapeHtml(item.publication.venue) + ' · <a href="' + escapeHtml(item.publication.publication_url) + '">Read the published paper</a></p>');
     parts.push('<p><strong>What this means in everyday terms:</strong> ' + escapeHtml(item.summary) + '</p>');
@@ -851,7 +879,7 @@ function buildDigestText(bundle) {
     lines.push(item.title + ' (' + item.item_id + ')');
     if (item.user_facing_ai === true) lines.push(bundle.newsletter === 'academic' ? 'PAPER-BACKED AI PRODUCT IDEA FOR YOUR USERS' : 'AI PRODUCT YOUR USERS COULD INTERACT WITH');
     lines.push(item.source_url);
-    lines.push(item.source_type + ' · ' + item.published_at + ' · ' + item.evidence_label);
+    lines.push(item.source_type + ' · ' + displayPublished(item) + ' · ' + item.evidence_label);
     if (item.publication) lines.push('Published in: ' + item.publication.venue + ' | ' + item.publication.publication_url);
     lines.push('What this means in everyday terms: ' + item.summary);
     lines.push('Why this could be useful in your work: ' + item.why_it_matters);
@@ -1333,36 +1361,47 @@ function ingestInboxFiles(folders, ss, nowIso, nowMs) {
   });
 }
 
-function listAcceptedDigestCandidates(folders) {
+/** One pass over accepted/. Listing is cheap; opening each file is what made
+ * a dispatcher tick outlast its five-minute interval once the folder grew.
+ * Only files changed within maxAgeDays are opened (null opens every file).
+ * `total` and `latestMs` describe the whole folder, so a caller can tell that
+ * something changed without opening anything. */
+function scanAcceptedFiles(folders, nowMs, maxAgeDays) {
   var files = folders.accepted.getFiles();
-  var candidates = [];
+  var scan = { entries: [], total: 0, latestMs: 0 };
   while (files.hasNext()) {
     var f = files.next();
     var name = f.getName();
-    if (name.indexOf('validation-') === 0 || !name.toLowerCase().endsWith('.json')) continue;
+    var updatedMs = typeof f.getLastUpdated === 'function' ? new Date(f.getLastUpdated()).getTime() : NaN;
+    scan.total += 1;
+    if (updatedMs > scan.latestMs) scan.latestMs = updatedMs;
+    // A file with no readable timestamp is opened rather than skipped.
+    if (maxAgeDays !== null && maxAgeDays !== undefined && !isNaN(updatedMs)
+        && nowMs - updatedMs > maxAgeDays * 24 * 60 * 60 * 1000) continue;
     var rawText;
     try { rawText = readRawFile(f); } catch (e) { continue; }
-    var bundle;
-    try { bundle = JSON.parse(rawText); } catch (e) { continue; }
-    if (!bundle || bundle.kind !== 'digest') continue;
-    candidates.push({ bundle: bundle, sha256: sha256Hex(rawText) });
+    var value;
+    try { value = JSON.parse(rawText); } catch (e) { continue; }
+    if (value && typeof value === 'object') scan.entries.push({ name: name, raw: rawText, value: value });
   }
-  return candidates;
+  return scan;
 }
 
-function listAcceptedAttestations(folders) {
-  var files = folders.accepted.getFiles();
-  var attestations = [];
-  while (files.hasNext()) {
-    var f = files.next();
-    if (f.getName().indexOf('validation-') !== 0) continue;
-    var rawText;
-    try { rawText = readRawFile(f); } catch (e) { continue; }
-    var att;
-    try { att = JSON.parse(rawText); } catch (e) { continue; }
-    if (att && att.kind === 'validation') attestations.push(att);
-  }
-  return attestations;
+function listAcceptedDigestCandidates(folders, scan) {
+  scan = scan || scanAcceptedFiles(folders, Date.now(), null);
+  return scan.entries.filter(function (entry) {
+    return entry.name.indexOf('validation-') !== 0 && entry.name.toLowerCase().endsWith('.json')
+      && entry.value.kind === 'digest';
+  }).map(function (entry) {
+    return { bundle: entry.value, sha256: sha256Hex(entry.raw) };
+  });
+}
+
+function listAcceptedAttestations(folders, scan) {
+  scan = scan || scanAcceptedFiles(folders, Date.now(), null);
+  return scan.entries.filter(function (entry) {
+    return entry.name.indexOf('validation-') === 0 && entry.value.kind === 'validation';
+  }).map(function (entry) { return entry.value; });
 }
 
 function findApprovedAttestation(attestations, runId, sha256) {
@@ -1441,7 +1480,62 @@ function logMissingCandidateOnce(ss, editionDate, nowIso, newsletter) {
   setProp(missingKey, editionDate);
 }
 
-function exportSnapshot(folders, ss) {
+/** Everything the exported files are built from, reduced to one string. While
+ * it stays the same, snapshot.json and preferences.json are already current. */
+function exportFingerprint(ss, scan, todayEditionDate) {
+  return [GATEWAY_CAPABILITIES.join(','), todayEditionDate, getStateRevision(), scan.total, scan.latestMs,
+    ss.getSheetByName('Items').getLastRow(), ss.getSheetByName('CurrentRatings').getLastRow(),
+    getProp('PREVIEW_SENT_RUN', ''), getProp('PREVIEW_SENT_RUN_ACADEMIC', '')].join('|');
+}
+
+/** What the hosted runner needs from the snapshot: enough of every Item to
+ * avoid repeats, and only today's digests. The full Item text lives in
+ * snapshot.json; copying it here made the mirror too large to prompt with. */
+function compactSnapshotForRunner(snapshot, todayEditionDate) {
+  return {
+    schema_version: snapshot.schema_version,
+    state_revision: snapshot.state_revision,
+    updated_at: snapshot.updated_at,
+    ratings: snapshot.ratings,
+    items: snapshot.items.map(function (item) {
+      return { item_id: item.item_id, title: item.title, source_url: item.source_url,
+        published_at: item.published_at, source_type: item.source_type, repository: item.repository,
+        first_delivered_edition_date: item.first_delivered_edition_date, run_id: item.run_id };
+    }),
+    digests: snapshot.digests.filter(function (bundle) { return bundle.edition_date === todayEditionDate; })
+  };
+}
+
+/**
+ * Writes snapshot.json, preferences.json and the Actions mirror.
+ *
+ * The dispatcher passes the accepted/ scan it already made. When nothing the
+ * export depends on has changed since the last full export, only the mirror's
+ * checked_at is refreshed, which is all the runner's freshness check needs.
+ * Called without options (the activation page does this) it always exports
+ * in full.
+ */
+function exportSnapshot(folders, ss, options) {
+  options = options || {};
+  var now = new Date();
+  var nowIso = now.toISOString();
+  var today = istDateString(now);
+  var mirrors = folders.snapshots.getFilesByName('actions-state.json');
+  var mirror = mirrors.hasNext() ? mirrors.next() : null;
+  var fingerprint = options.scan ? exportFingerprint(ss, options.scan, today) : null;
+
+  if (fingerprint && getProp(PROP.LAST_EXPORT_FINGERPRINT) === fingerprint
+      && folders.snapshots.getFilesByName('snapshot.json').hasNext()) {
+    if (!mirror) return;
+    var previous = null;
+    try { previous = JSON.parse(readRawFile(mirror)); } catch (e) { previous = null; }
+    if (previous && previous.export_fingerprint === fingerprint) {
+      previous.checked_at = nowIso;
+      mirror.setContent(JSON.stringify(previous));
+      return;
+    }
+  }
+
   var itemRows = getSheetRows(ss.getSheetByName('Items'), 'Items');
   var items = itemRows.map(reconstructSnapshotItem);
 
@@ -1457,22 +1551,15 @@ function exportSnapshot(folders, ss) {
 
   // Digests are full accepted bundle objects (not bare run_ids) so a vault
   // sync can render/inspect a past edition without a second round trip.
-  var digestFiles = folders.accepted.getFiles();
   var digests = [];
   var exchangeFiles = [];
-  while (digestFiles.hasNext()) {
-    var f = digestFiles.next();
-    var raw;
-    try { raw = readRawFile(f); } catch (e) { continue; }
-    var parsed;
-    try { parsed = JSON.parse(raw); } catch (e) { continue; }
-    if (parsed && parsed.kind === 'digest') digests.push(parsed);
-    if (parsed && (parsed.kind === 'digest' || parsed.kind === 'validation')) {
-      exchangeFiles.push({name: f.getName(), raw: raw});
+  scanAcceptedFiles(folders, now.getTime(), SNAPSHOT_DIGEST_DAYS).entries.forEach(function (entry) {
+    if (entry.value.kind === 'digest') digests.push(entry.value);
+    if (entry.value.kind === 'digest' || entry.value.kind === 'validation') {
+      exchangeFiles.push({name: entry.name, raw: entry.raw});
     }
-  }
+  });
 
-  var nowIso = new Date().toISOString();
   if (typeof RADAR_PREVIEW !== 'undefined' && getProp('PREVIEW_SENT_RUN') === RADAR_PREVIEW.run_id) {
     digests.push(RADAR_PREVIEW);
   }
@@ -1489,19 +1576,21 @@ function exportSnapshot(folders, ss) {
   writeJsonFile(folders.snapshots, 'preferences.json', prefs);
   // Provisioned by the Actions OAuth app so drive.file permits it to read.
   // Update in place; never create this under the gateway's different app.
-  var mirrors = folders.snapshots.getFilesByName('actions-state.json');
-  if (mirrors.hasNext()) {
-    var today = istDateString(new Date(nowIso));
+  if (mirror) {
     var currentRuns = {};
     digests.forEach(function(bundle) { if (bundle.edition_date === today) currentRuns[bundle.run_id] = true; });
-    mirrors.next().setContent(JSON.stringify({
-      checked_at: nowIso, snapshot: snapshot, preferences: prefs,
+    mirror.setContent(JSON.stringify({
+      checked_at: nowIso, export_fingerprint: fingerprint, capabilities: GATEWAY_CAPABILITIES,
+      snapshot: compactSnapshotForRunner(snapshot, today), preferences: prefs,
       files: exchangeFiles.filter(function(entry) {
         var value = JSON.parse(entry.raw);
         return !!currentRuns[value.kind === 'digest' ? value.run_id : value.candidate_run_id];
       })
     }));
   }
+  // Recorded last: a failed export is repeated in full on the next tick.
+  if (fingerprint) setProp(PROP.LAST_EXPORT_FINGERPRINT, fingerprint);
+  else deleteProp(PROP.LAST_EXPORT_FINGERPRINT);
 }
 
 /**
@@ -1535,8 +1624,11 @@ function dispatchRadarWork() {
 
     var todayEditionDate = istDateString(now);
     var channelStatus = {};
-    var digestCandidates = listAcceptedDigestCandidates(folders);
-    var attestations = listAcceptedAttestations(folders);
+    // Today's candidates and approvals were accepted today, so one pass that
+    // opens only recently changed files finds all of them.
+    var acceptedScan = scanAcceptedFiles(folders, nowMs, RECENT_ACCEPTED_DAYS);
+    var digestCandidates = listAcceptedDigestCandidates(folders, acceptedScan);
+    var attestations = listAcceptedAttestations(folders, acceptedScan);
     NEWSLETTERS.forEach(function(newsletter) {
       // Re-read delivered IDs after each channel to avoid cross-mailer repeats.
       var descriptors = buildCandidateDescriptors(digestCandidates.filter(function(c) {
@@ -1576,7 +1668,7 @@ function dispatchRadarWork() {
       }
     });
 
-    exportSnapshot(folders, ss);
+    exportSnapshot(folders, ss, { scan: acceptedScan });
     var complete = NEWSLETTERS.every(function(name) { return channelStatus[name] === 'sent'; });
     writeJsonFile(folders.root, 'runtime-status.json', {
       checked_at: nowIso,
@@ -1659,14 +1751,31 @@ function rebuildRatingsProjection(ss) {
 
   // Correct every journal row's status to what deterministic replay says it
   // is, so re-running this never drifts from what CurrentRatings reflects.
+  var statusChanged = false;
   eventRows.forEach(function (row) {
     var status = replay.eventStatuses[row.event_id];
     if (status !== undefined && status !== row.status) {
       eventsSheet.getRange(row._row, 8, 1, 1).setValues([[status]]);
+      statusChanged = true;
     }
   });
 
   var ratingsSheet = ss.getSheetByName('CurrentRatings');
+  // The dispatcher replays on every tick. When the journal produces exactly
+  // what the sheet already holds, rewriting it and advancing the state
+  // revision would make every tick look like a change and force a full export.
+  var blank = function (value) { return value === undefined || value === null ? '' : value; };
+  var wanted = Object.keys(replay.currentRatings).sort().map(function (itemId) {
+    var r = replay.currentRatings[itemId];
+    return [r.item_id, r.score, r.reason, r.revision, r.last_event_id, r.updated_at].map(blank);
+  });
+  var held = getSheetRows(ratingsSheet, 'CurrentRatings').map(function (row) {
+    return SHEET_SCHEMAS.CurrentRatings.map(function (key) { return blank(row[key]); });
+  });
+  var preferencesRecorded = getSheetRows(ss.getSheetByName('Preferences'), 'Preferences')
+    .some(function (row) { return row.key === 'current'; });
+  if (!statusChanged && preferencesRecorded && JSON.stringify(held) === JSON.stringify(wanted)) return replay;
+
   var lastRow = ratingsSheet.getLastRow();
   if (lastRow >= 2) {
     ratingsSheet.getRange(2, 1, lastRow - 1, SHEET_SCHEMAS.CurrentRatings.length).clearContent();

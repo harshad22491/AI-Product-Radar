@@ -31,4 +31,17 @@ const normalized=JSON.parse(cp.execFileSync('python',['-c',
 assert.equal(normalized.newsletter,'academic');
 assert.equal(context.validateBundle(normalized,{nowMs:Date.now()}).ok,true);
 assert.equal(normalized.items[0].publication.publication_url,context.canonicalUrl(academic.items[0].source_url));
+// Month-only publication dates: both runtimes accept the first of the month and refuse any other day.
+const pythonAccepts = candidate => cp.spawnSync('python', ['-c',
+  'import json,sys; from radar.domain import validate_bundle; validate_bundle(json.load(sys.stdin))'],
+  {input: JSON.stringify(candidate), encoding: 'utf8'}).status === 0;
+const monthly = JSON.parse(JSON.stringify(academic));
+monthly.items[0].published_precision = 'month';
+monthly.items[0].published_at = monthly.items[0].published_at.slice(0, 8) + '01';
+assert.equal(context.validateBundle(monthly, {nowMs: Date.now()}).ok, true,
+  JSON.stringify(context.validateBundle(monthly, {nowMs: Date.now()}).errors));
+assert.equal(pythonAccepts(monthly), true);
+monthly.items[0].published_at = monthly.items[0].published_at.slice(0, 8) + '15';
+assert.equal(context.validateBundle(monthly, {nowMs: Date.now()}).ok, false);
+assert.equal(pythonAccepts(monthly), false);
 console.log('Cross-runtime URL identity and real digest validation passed.');

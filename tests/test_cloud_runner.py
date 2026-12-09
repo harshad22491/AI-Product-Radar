@@ -1,22 +1,26 @@
 import copy
 import hashlib
 import json
+import subprocess
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest import mock
 
-from radar.cloud_runner import call_model, run_channel, parse_model_json
-from test_domain import make_bundle
+from radar.cloud_runner import (ModelRouter, OutOfCredits, apply_review, call_model, history_for_prompt,
+                                parse_model_json, run_all, run_channel)
+from test_domain import make_bundle, make_item
 
 
 class MemoryDrive:
     def __init__(self, snapshot=None):
         self.snapshot = snapshot or {'items': [], 'digests': []}
         self.files = []
+        self.preferences = {}
+        self.capabilities = frozenset()
 
     def state(self):
-        return self.snapshot, {}, list(self.files)
+        return self.snapshot, self.preferences, list(self.files)
 
     def upload(self, name, raw):
         self.files.append((name, raw))
@@ -207,6 +211,126 @@ class CloudRunnerTests(unittest.TestCase):
             return value, 'claude-opus-5-5' if role == 'research' else model
         self.assertEqual(run_channel('product', drive, fallback, now=self.now)['status'], 'approved')
         self.assertEqual(json.loads(drive.files[0][1])['model_id'], 'claude-opus-5-5')
+
+    def test_history_for_research_is_compact_newest_first_and_bounded(self):
+        items = [dict(make_item(n), first_delivered_edition_date=f'2026-08-{n % 28 + 1:02d}') for n in range(400)]
+        history = history_for_prompt(items, budget=6_000)
+        self.assertLess(len(json.dumps(history)), 8_000)
+        self.assertNotIn(items[0]['summary'], json.dumps(history))
+        self.assertEqual(history['recent'][0]['delivered'], '2026-08-28')
+        self.assertGreater(len(history['older_titles']), 0)
+        self.assertGreater(history['older_items_omitted'], 0)
+        self.assertEqual(len(history['recent']) + len(history['older_titles']) + history['older_items_omitted'], 400)
+
+    def test_research_prompt_names_past_items_without_their_full_text(self):
+        past = [dict(make_item(n + 100), first_delivered_edition_date='2026-08-31',
+                     summary=f'Distinct past summary {n}') for n in range(3)]
+        drive = MemoryDrive({'items': past, 'digests': []})
+        drive.preferences = {'delivered_item_ids': [item['item_id'] for item in past], 'ratings': {}}
+        def inspect(role, prompt):
+            if role == 'research':
+                self.assertIn('Signal 101', prompt)
+                self.assertIn(past[1]['source_url'], prompt)
+                self.assertNotIn('Distinct past summary', prompt)
+                self.assertNotIn('delivered_item_ids', prompt)
+            return self.model(role, prompt)
+        self.assertEqual(run_channel('product', drive, inspect, now=self.now)['status'], 'approved')
+
+    def test_new_usage_limit_wording_still_falls_back_to_opus(self):
+        out = SimpleNamespace(returncode=1, stderr='', stdout=json.dumps({'is_error': True, 'result':
+            "You've hit your Fable limit · resets Nov 30, 10pm (UTC). Switch to another model to continue."}))
+        ok = SimpleNamespace(returncode=0, stderr='', stdout=json.dumps(
+            {'modelUsage': {'claude-opus-5-5': {}}, 'structured_output': {'items': []}}))
+        with mock.patch('radar.cloud_runner.subprocess.run', side_effect=[out, ok]):
+            self.assertEqual(call_model('research', 'prompt'), ({'items': []}, 'claude-opus-5-5'))
+
+    def test_timed_out_research_model_is_skipped_for_the_rest_of_the_run(self):
+        ok = SimpleNamespace(returncode=0, stderr='', stdout=json.dumps(
+            {'modelUsage': {'claude-opus-5-5': {}}, 'structured_output': {'items': []}}))
+        slow = subprocess.TimeoutExpired(cmd='claude', timeout=900)
+        router = ModelRouter()
+        with mock.patch('radar.cloud_runner.subprocess.run', side_effect=[slow, ok, ok]) as run:
+            self.assertEqual(router('research', 'prompt')[1], 'claude-opus-5-5')
+            self.assertEqual(router('research', 'prompt')[1], 'claude-opus-5-5')
+        self.assertEqual(run.call_count, 3)
+        self.assertIn('claude-opus-5-5', run.call_args_list[2].args[0])
+
+    def nine_items(self, review):
+        def model(role, prompt):
+            if role == 'research':
+                return {'items': [make_item(n) for n in range(9)]}, 'claude-fable-5-1'
+            return review, 'claude-opus-5'
+        return model
+
+    def test_review_can_remove_a_spare_item_and_approve_the_rest(self):
+        drive = MemoryDrive()
+        flagged = make_item(8)['item_id']
+        review = {'verdict': 'approved', 'reasons': [],
+                  'rejected_items': [{'item_id': flagged, 'reason': 'Unsupported claim'}]}
+        result = run_channel('product', drive, self.nine_items(review), now=self.now)
+        self.assertEqual((result['status'], result['items'], result['items_removed_by_review']), ('approved', 8, 1))
+        candidate = drive.files[0][1]
+        self.assertNotIn(flagged, [item['item_id'] for item in json.loads(candidate)['items']])
+        self.assertEqual(json.loads(drive.files[1][1])['candidate_sha256'], hashlib.sha256(candidate).hexdigest())
+
+    def test_review_removing_too_many_items_fails_the_attempt_with_its_reasons(self):
+        drive = MemoryDrive()
+        review = {'verdict': 'approved', 'reasons': [], 'rejected_items': [
+            {'item_id': make_item(n)['item_id'], 'reason': f'Invented feature {n}'} for n in (6, 7, 8)]}
+        with self.assertRaisesRegex(RuntimeError, r'only 6 of 9 items passed review.*Invented feature 7'):
+            run_channel('product', drive, self.nine_items(review), now=self.now)
+        self.assertEqual(drive.files, [])
+
+    def test_review_cannot_remove_the_only_user_facing_product(self):
+        drive = MemoryDrive()
+        review = {'verdict': 'approved', 'reasons': [],
+                  'rejected_items': [{'item_id': make_item(0)['item_id'], 'reason': 'Not a shipped product'}]}
+        with self.assertRaisesRegex(RuntimeError, 'user-facing AI product.*Not a shipped product'):
+            run_channel('product', drive, self.nine_items(review), now=self.now)
+        self.assertEqual(drive.files, [])
+
+    def test_review_naming_an_unknown_item_is_a_rejection(self):
+        review = {'verdict': 'approved', 'reasons': [], 'rejected_items': ['RAD-000000000000']}
+        with self.assertRaisesRegex(RuntimeError, 'not in it'):
+            apply_review(make_bundle(), review)
+
+    def test_month_precision_waits_until_the_gateway_accepts_it(self):
+        def monthly(role, prompt):
+            value, model = self.model(role, prompt)
+            if role == 'research':
+                value['items'][2]['published_precision'] = 'month'
+            return value, model
+        drive = MemoryDrive()
+        with self.assertRaisesRegex(ValueError, 'published_precision is not accepted'):
+            run_channel('product', drive, monthly, now=self.now)
+        self.assertEqual(drive.files, [])
+        drive.capabilities = {'published_precision'}
+        def enabled(role, prompt):
+            self.assertIn('MONTH_PRECISION: enabled', prompt)
+            return monthly(role, prompt)
+        self.assertEqual(run_channel('product', drive, enabled, now=self.now)['status'], 'approved')
+        self.assertEqual(json.loads(drive.files[0][1])['items'][2]['published_precision'], 'month')
+
+    def test_run_does_not_repeat_attempts_that_cannot_recover(self):
+        calls = []
+        def exhausted(role, prompt):
+            calls.append(role)
+            raise OutOfCredits('no usage left on any research model')
+        outcomes = run_all(MemoryDrive(), exhausted)
+        self.assertEqual([(o['newsletter'], o['status']) for o in outcomes],
+                         [('product', 'failed'), ('academic', 'failed')])
+        self.assertEqual(calls, ['research', 'research'])
+        self.assertIn('no usage left', outcomes[0]['reason'])
+
+    def test_run_stops_starting_attempts_when_its_time_is_nearly_gone(self):
+        calls = []
+        def failing(role, prompt):
+            calls.append(role)
+            raise RuntimeError('Independent review rejected candidate')
+        ticks = iter([0, 0, 10 ** 6])
+        outcomes = run_all(MemoryDrive(), failing, clock=lambda: next(ticks, 10 ** 6))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([o['status'] for o in outcomes], ['failed', 'failed'])
 
     def test_reviewer_out_of_credits_does_not_fall_back(self):
         out = SimpleNamespace(returncode=1, stderr='', stdout=json.dumps(

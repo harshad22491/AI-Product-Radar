@@ -1,6 +1,7 @@
 """Narrow Drive file exchange. OAuth secrets are supplied only to this process."""
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
@@ -8,13 +9,42 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+# Google reports short-term throttling as HTTP 403 with one of these reasons.
+RATE_LIMIT_REASONS = frozenset({'userRateLimitExceeded', 'rateLimitExceeded'})
+TRANSIENT_STATUS = (429, 500, 502, 503, 504)
+ATTEMPTS = 5
+
+
+def error_reason(error):
+    """Google's machine-readable reason for a failed request, or ''."""
+    try:
+        detail = json.loads(error.read().decode('utf-8', 'replace')).get('error', {})
+        first = (detail.get('errors') or [{}])[0]
+        reason = first.get('reason') or detail.get('status') or ''
+    except Exception:
+        return ''
+    # A reason is an identifier; anything else in the body may name files.
+    return re.sub(r'[^A-Za-z0-9_.-]', '', str(reason))[:80]
+
+
+class StaleState(RuntimeError):
+    """The dispatcher has not refreshed the mirror; retrying at once cannot help."""
+
 
 class DriveExchange:
+    # A dispatcher tick that overlaps the previous one skips a mirror refresh.
+    stale_wait = 15 * 60
+    stale_poll = 60
+    # Attempts that fail within seconds reuse one download instead of bursting.
+    cache_seconds = 90
+
     def __init__(self, credentials, folders):
         self.credentials = credentials
         self.folders = folders
         self.token = None
         self.expires = 0
+        self.capabilities = frozenset()
+        self._cached = None
 
     @classmethod
     def from_env(cls):
@@ -40,19 +70,25 @@ class DriveExchange:
         headers = {'Authorization': 'Bearer ' + self.token}
         if content_type:
             headers['Content-Type'] = content_type
-        # Writes are not blindly retried: a timeout may have committed the file.
-        for attempt in range(3 if data is None else 1):
+        for attempt in range(ATTEMPTS):
+            last = attempt == ATTEMPTS - 1
             try:
                 with urlopen(Request(base + path, data=data, headers=headers), timeout=60) as response:
                     return response.read()
             except HTTPError as error:
-                if data is None and error.code in (429, 500, 502, 503, 504) and attempt < 2:
-                    time.sleep(2 ** attempt)
+                reason = error_reason(error)
+                throttled = error.code == 429 or (error.code == 403 and reason in RATE_LIMIT_REASONS)
+                # A throttling response is a definite refusal, so a write may be
+                # repeated. A 5xx or lost connection may have committed the file.
+                retry = throttled or (data is None and error.code in TRANSIENT_STATUS)
+                if retry and not last:
+                    time.sleep(2 ** (attempt + 1))
                     continue
-                raise RuntimeError(f'Drive request failed (HTTP {error.code})') from None
+                detail = f'HTTP {error.code}' + (f': {reason}' if reason else '')
+                raise RuntimeError(f'Drive request failed ({detail})') from None
             except URLError:
-                if data is None and attempt < 2:
-                    time.sleep(2 ** attempt)
+                if data is None and not last:
+                    time.sleep(2 ** (attempt + 1))
                     continue
                 raise RuntimeError('Drive request failed (network error)') from None
 
@@ -71,22 +107,53 @@ class DriveExchange:
     def read(self, file_id):
         return self.request('files/' + file_id + '?alt=media')
 
-    def state(self):
-        state = json.loads(self.read(self.folders['state']))
+    @staticmethod
+    def _age(state):
         checked = datetime.fromisoformat(state['checked_at'].replace('Z', '+00:00'))
-        now = datetime.now(timezone.utc)
-        if checked.tzinfo is None or not timedelta(minutes=-5) <= now - checked <= timedelta(minutes=20):
-            raise RuntimeError('Google state mirror is stale; check the delivery dispatcher')
-        records = {entry['name']: entry['raw'].encode('utf-8') for entry in state['files']}
-        day = now.astimezone(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
+        if checked.tzinfo is None:
+            return None
+        return datetime.now(timezone.utc) - checked
+
+    @classmethod
+    def _fresh(cls, state):
+        age = cls._age(state)
+        return age is not None and timedelta(minutes=-5) <= age <= timedelta(minutes=20)
+
+    def _records(self, state):
+        """The mirror's accepted files plus today's pending uploads."""
+        records = {entry['name']: entry['raw'].encode('utf-8') for entry in state.get('files', [])}
+        day = datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
         # Only pending originals: a trashed upload might have been rejected.
         # Accepted bytes are supplied by Google's authoritative mirror instead.
         for entry in self.list_files(query=f"trashed = false and appProperties has {{ key='radar_edition' and value='{day}' }}"):
             if not entry.get('trashed'):
                 records[entry['name']] = self.read(entry['id'])
+        return records
+
+    def state(self):
+        cached = self._cached
+        if cached and time.monotonic() - cached[0] < self.cache_seconds and self._fresh(cached[1]):
+            state, records = cached[1], cached[2]
+        else:
+            deadline = time.monotonic() + self.stale_wait
+            while True:
+                state = json.loads(self.read(self.folders['state']))
+                if self._fresh(state):
+                    break
+                if time.monotonic() >= deadline:
+                    age = self._age(state)
+                    minutes = 'an unknown time' if age is None else f'{int(age.total_seconds() // 60)} minutes'
+                    raise StaleState('Google state mirror is stale; check the delivery dispatcher '
+                                     f'(last refreshed {minutes} ago)')
+                print('Google state mirror is stale; waiting for the next dispatcher refresh', flush=True)
+                time.sleep(self.stale_poll)
+            records = self._records(state)
+            self._cached = (time.monotonic(), state, records)
+        self.capabilities = frozenset(value for value in state.get('capabilities', []) if isinstance(value, str))
         return state['snapshot'], state['preferences'], list(records.items())
 
     def upload(self, name, raw):
+        self._cached = None
         # Recover a response-lost upload by checking immutable contents.
         escaped = name.replace('\\', '\\\\').replace("'", "\\'")
         query = f"name = '{escaped}' and appProperties has {{ key='radar_exchange' and value='v1' }}"

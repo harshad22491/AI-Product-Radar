@@ -47,12 +47,12 @@ def main():
     actual = {(f['name'], f['type']): f['source'] for f in readback['files']}
     if actual != expected:
         raise SystemExit('Live source readback differs; stop and inspect the gateway.')
-    version = request(base + '/versions', data=json.dumps({
-        'description': 'Radar repository coverage and GHADC delivery exclusion'
-    }).encode(), method='POST', token=token)
+    label = 'Radar gateway update from commit ' + (os.environ.get('GITHUB_SHA', '')[:7] or 'unknown')
+    version = request(base + '/versions', data=json.dumps({'description': label}).encode(),
+                      method='POST', token=token)
     config = dict(deployment['deploymentConfig'])
     config['versionNumber'] = version['versionNumber']
-    config['description'] = 'Radar coverage update'
+    config['description'] = label
     request(deployment_url, data=json.dumps({'deploymentConfig': config}).encode(), method='PUT', token=token)
     verified = request(deployment_url, token=token)
     if verified['deploymentConfig']['versionNumber'] != version['versionNumber']:

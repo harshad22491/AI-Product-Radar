@@ -113,5 +113,29 @@ scheduled for 17:00 India time and was not forced early for this test. The
 newsletter's next external scheduled dispatch will occur after this migration;
 the manual hosted runs do not establish that a future scheduler has fired.
 
+## Repair of recurring failures — 9 December 2026
+
+The logs of all 169 runs to this date showed six recurring failures. By 7
+December every run failed on both channels. Causes and changes:
+
+| Failure | Cause | Change |
+|---|---|---|
+| "Prompt is too long" | Every past Item, in full, was sent in each research prompt (about 726,000 tokens on 9 December) | The prompt carries a compact, size-capped history (about 59,000 tokens on the same data). Repeats are still refused by item ID. |
+| Fable usage limit with no fallback | The fallback matched one sentence, and the CLI's wording changed in November | Limit messages are matched by pattern, the CLI version is pinned and logged, and an exhausted or slow model is skipped for the rest of the run |
+| Research timeout | 600-second cap while the prompt grew | 900-second cap; a timeout falls back to the second research model; the run has a time budget |
+| "Google state mirror is stale" | A dispatcher tick opened every accepted file three times and rewrote two 6 MB files, outlasted five minutes, and blocked the next tick's lock | A tick opens only files changed in the last three days and rewrites the snapshot only when something changed. The mirror holds compact items and today's digests. The runner waits up to 15 minutes for a stale mirror. |
+| Drive HTTP 403 | Not determinable: Google's reason was discarded | The reason is reported, throttling responses are retried with backoff, and repeated reads within 90 seconds reuse one download |
+| Review rejections | Thin repository profiles invited invented features; month-only venues had no legal `published_at` | The Where guidance is a proposal, five profiles gained README facts, month precision is a bundle field, and the reviewer removes a faulty item instead of rejecting the edition (research supplies up to two spares) |
+
+Deployment order does not matter. The runner uses month precision only when
+the mirror's `capabilities` list shows that the deployed gateway accepts it,
+and it reads both the old and the compact mirror. The stale-mirror cause is in
+`google/Code.js`, so that fix takes effect only when the gateway is deployed.
+
+Editions may now contain seven to nine items. `snapshot.json` carries full
+digests for the last 60 days only; older editions remain in `accepted/` and in
+vault notes already written. Not yet verified live: no hosted run or gateway
+deployment has used these changes.
+
 References: [GitHub workflow triggers](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
 and [Google Drive multipart uploads](https://developers.google.com/workspace/drive/api/guides/manage-uploads).

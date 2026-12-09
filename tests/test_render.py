@@ -5,6 +5,20 @@ from tests.test_domain import make_bundle
 
 
 class RenderTests(unittest.TestCase):
+    def test_month_only_source_is_shown_without_a_day_and_must_sit_on_the_first(self):
+        bundle = make_bundle()
+        bundle["items"][1]["published_precision"] = "month"
+        self.assertIn("Source date: August 2026 (product)", render_text(bundle))
+        self.assertIn("<strong>Source date:</strong> August 2026 |", render_html(bundle))
+        self.assertIn("Source date: 2026-08-01 (product)", render_text(bundle))
+        bundle["items"][1]["published_at"] = "2026-08-17"
+        with self.assertRaisesRegex(ValueError, "first of the month"):
+            render_text(bundle)
+        bundle["items"][1]["published_at"] = "2026-08-01"
+        bundle["items"][1]["published_precision"] = "year"
+        with self.assertRaisesRegex(ValueError, "must be day or month"):
+            render_text(bundle)
+
     def test_html_puts_rating_system_first_and_escapes_fields(self):
         bundle = make_bundle()
         bundle["items"][0]["title"] = '<script>alert("x")</script>'

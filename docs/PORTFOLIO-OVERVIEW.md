@@ -10,28 +10,31 @@ The generic label portfolio means shared work; it is not another repository.
 
 Names and membership were verified on 2026-10-22. Existing profiles retain their
 prior sanitized review findings. Newly added profiles use README documentation
-read on that date, except where explicitly marked otherwise. This is a coverage
-and documentation refresh, not a new full source-code review or an implementation
-test. Do not infer existing features from research directions.
+read on that date, except where explicitly marked otherwise. Five profiles that
+had no stated facts were filled in from their READMEs on 2026-12-09 and are
+marked with that date. This is a coverage and documentation refresh, not a new
+full source-code review or an implementation test. The Evidence/status column
+is the only statement of what a repository does. Do not infer existing features
+from research directions.
 
 | Repository | Evidence/status | Useful research directions |
 |---|---|---|
 | AI-Product-Radar | Current README and hosted runner inspected | Source discovery, grounded summaries, deduplication, evidence verification, reader feedback |
 | bank-statement-consolidation | Current README: local statement checking and workbook reports | Statement extraction, reconciliation, source-row traceability, exception review, reliable local Excel integration |
 | bank-statement-agent-reports | GitHub metadata reports size zero; no implementation reviewed | Proposed report-quality checks and issue triage; verify purpose before specific integration claims |
-| Branding-Report-Automation | Prior sanitized review; current membership verified | Table processing, explainable matching, monthly report quality |
+| Branding-Report-Automation | README read 2026-12-09: turns a monthly sales-register export into a new block of a monthly report workbook, filling lookup-derived columns through a deterministic pipeline that either produces a reconciled file or refuses and says why | Table processing, explainable matching, monthly report quality |
 | bulk-deals-mailer | Current README: scheduled exchange-data collection and spreadsheet mailer | Reliable data intake, schema drift, missing-data checks, spreadsheet output and scheduler observability |
-| burgundy-tally-automation | Prior sanitized review; current membership verified; old digest label Burgundy-Tally-Automation | Invoice extraction, draft vouchers, approval and duplicate detection |
-| Daily-News-Brief | Prior sanitized review; current membership verified | Source quality, deduplication, useful recommendations and feedback |
-| Daily-Position-Automation | Prior sanitized review; current membership verified | Document extraction, reconciliation review, understandable exception reports |
+| burgundy-tally-automation | Prior sanitized review; current membership verified; old digest label Burgundy-Tally-Automation; no README on 2026-12-09, so no implemented feature is stated here | Invoice extraction, draft vouchers, approval and duplicate detection |
+| Daily-News-Brief | README read 2026-12-09: daily email newsletter generated from news headlines by a scheduled GitHub Actions job; stories are deduplicated across sources; in-email 1–5 ratings adjust keyword, source and topic weights; a weekly review proposes logged, reversible prompt changes | Source quality, deduplication, useful recommendations and feedback |
+| Daily-Position-Automation | README read 2026-12-09: turns a broker contract-note PDF and a ledger export into a daily position sheet; it cross-checks three sources, reports where they disagree and reports a missing figure as absent, not as zero | Document extraction, reconciliation review, understandable exception reports |
 | ERP-Agent-Factory | Current README explicitly says planning and feasibility only | Proposed ERP screen assistants, workflow capture, human approval, recovery, agent evaluation |
-| forty-degrees | Prior sanitized review; current membership verified | Personalization, rating interactions, small Streamlit products |
+| forty-degrees | README read 2026-12-09: personal coffee recommender; a scheduled cloud task picks one coffee and two alternates from a catalog using a taste profile and rating history and emails it with one-tap rating links; a Streamlit app holds the taste quiz, current pick, ratings and history | Personalization, rating interactions, small Streamlit products |
 | herdr-agentpanel | Current README: Windows workspace dashboard for coding agents | Agent status visibility, quota/cost monitoring, coordination and understandable operator controls |
 | Investment-Dashboard | Current README: Streamlit dashboard with configurable rules and alerts | Data freshness, reproducible calculations, understandable dashboards and alert validation |
 | skills-introduction-to-github | Current README: GitHub learning exercise | Relevant GitHub workflow and developer-learning tools; no assumed production application |
 | Software_Factory | GitHub metadata reports size zero; no implementation reviewed | Proposed software workflow and evaluation approaches; verify purpose before specific integration claims |
 | tally-voucher-agent | GLOSSARY.md describes a document-to-voucher design; implementation not verified | Proposed document classification, balanced voucher drafts, accountant approval, reusable reviewed decisions |
-| TCPL-Data-Entry | Prior sanitized review; current membership verified | Spreadsheet schema detection, validation, faster operator forms |
+| TCPL-Data-Entry | README read 2026-12-09: desktop wizard that converts old-format costing workbooks into standardized upload files using data-driven label-matching rules, with a review step for the matches and tools that check rule coverage and accuracy | Spreadsheet schema detection, validation, faster operator forms |
 
 ## Recurring needs
 
